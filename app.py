@@ -189,7 +189,8 @@ def main() -> None:
         if uploaded is not None:
             tmp_dir = Path(tempfile.gettempdir()) / "sim_des_uploads"
             tmp_dir.mkdir(parents=True, exist_ok=True)
-            dest = tmp_dir / uploaded.name
+            safe_name = Path(uploaded.name).name
+            dest = tmp_dir / safe_name
             dest.write_bytes(uploaded.getvalue())
             file_path = str(dest)
         elif use_sample != "Nenhum (enviar arquivo)":

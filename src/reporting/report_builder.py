@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from jinja2 import Template
+from markupsafe import Markup, escape
 
 from src.models.process_schema import ProcessModel
 
@@ -77,9 +78,9 @@ _HTML_TEMPLATE = Template("""<!DOCTYPE html>
   </table>
 
   <h2>5. Análise Executiva e Recomendações</h2>
-  <div class="card">{{ executive_summary | replace('\n', '<br>') | safe }}</div>
+  <div class="card">{{ executive_summary_html }}</div>
 </body>
-</html>""")
+</html>""", autoescape=True)
 
 
 def build_mermaid_diagram(model: ProcessModel) -> str:
@@ -144,11 +145,12 @@ def build_reports(
         )
     md_lines.extend(["", "## Análise Executiva e Recomendações", executive_summary])
 
+    safe_summary_html = Markup("<br>").join(escape(executive_summary).splitlines())
     md_text = "\n".join(md_lines)
     html_text = _HTML_TEMPLATE.render(
         model=model,
         mermaid_diagram=mermaid,
         rows=rows,
-        executive_summary=executive_summary,
+        executive_summary_html=safe_summary_html,
     )
     return md_text, html_text
