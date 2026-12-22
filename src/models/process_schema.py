@@ -104,6 +104,7 @@ class ArrivalSource(BaseModel):
 
     name: str = "Gerador_1"
     entity_type: str = "Cliente"
+    priority: int = Field(default=1, ge=0, description="Menor número = maior prioridade (0=Alta, 1=Normal)")
     interarrival_distribution: DistributionSpec
     first_arrival: float = 0.0
     first_arrival_unit: TimeUnit = TimeUnit.MINUTES
@@ -116,11 +117,18 @@ class StationSpec(BaseModel):
     """Estação de atendimento análoga a Queue + Server/Resource no JaamSim."""
 
     name: str = "Estacao_1"
-    queue_rule: Literal["FIFO"] = "FIFO"
+    queue_rule: Literal["FIFO", "PRIORITY"] = "FIFO"
+    server_policy: Literal["shared", "priority_overflow"] = "shared"
     queue_capacity: int | None = Field(default=None, ge=1)
     servers: int = Field(default=1, ge=1)
     service_distribution: DistributionSpec
     provenance: Provenance = Provenance.PROVISIONAL_ASSUMPTION
+
+    @model_validator(mode="after")
+    def _validate_policy(self) -> StationSpec:
+        if self.server_policy == "priority_overflow" and self.servers < 2:
+            raise ValueError("server_policy='priority_overflow' exige pelo menos 2 servidores.")
+        return self
 
 
 class ScenarioSpec(BaseModel):

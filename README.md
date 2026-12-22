@@ -26,3 +26,5 @@ Agente de simulação de eventos discretos (**DES**) construído com **LangGraph
   ```powershell
   run_judge_evals.bat
   ```
+
+Consulte também [docs/FONTES_TESTES_E_DADOS.md](docs/FONTES_TESTES_E_DADOS.md) para os links das questões de prova de Teoria das Filas e datasets públicos de sistemas discretos usados como referência nos testes.

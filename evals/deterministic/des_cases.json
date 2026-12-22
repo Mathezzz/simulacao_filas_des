@@ -1,9 +1,9 @@
 [
   {
     "id": "des_mm1_estavel",
-    "description": "Fila M/M/1 clássica: chegada média 5 min, serviço médio 3 min, 1 servidor.",
-    "interarrival_mean": 5.0,
-    "stations": [{"name": "Balcao", "servers": 1, "service_mean": 3.0}],
+    "description": "Fila M/M/1 clássica: chegada média 5 min, serviço médio 3 min, 1 servidor (rho=0.60).",
+    "sources": [{"name": "Chegada", "entity_type": "Cliente", "priority": 1, "interarrival_mean": 5.0}],
+    "stations": [{"name": "Balcao", "servers": 1, "service_mean": 3.0, "queue_rule": "FIFO", "server_policy": "shared"}],
     "expected": {
       "is_stable": true,
       "rho_min": 0.58,
@@ -14,10 +14,24 @@
     }
   },
   {
+    "id": "des_exam_mm1_georgia_tech",
+    "description": "Questão de prova M/M/1 (Georgia Tech): lambda=10/h (6 min), mu=12/h (5 min), 1 servidor (rho=0.833, Wq~25 min).",
+    "sources": [{"name": "Chegada", "entity_type": "Cliente", "priority": 1, "interarrival_mean": 6.0}],
+    "stations": [{"name": "Guiche_Unico", "servers": 1, "service_mean": 5.0, "queue_rule": "FIFO", "server_policy": "shared"}],
+    "expected": {
+      "is_stable": true,
+      "rho_min": 0.82,
+      "rho_max": 0.85,
+      "bottleneck": "Guiche_Unico",
+      "avg_wait_min": 16.0,
+      "avg_wait_max": 35.0
+    }
+  },
+  {
     "id": "des_mm2_paralelo",
-    "description": "Fila M/M/2: chegada média 2.5 min, serviço médio 4 min, 2 servidores.",
-    "interarrival_mean": 2.5,
-    "stations": [{"name": "Guiche", "servers": 2, "service_mean": 4.0}],
+    "description": "Fila M/M/2: chegada média 2.5 min, serviço médio 4 min, 2 servidores (rho=0.80).",
+    "sources": [{"name": "Chegada", "entity_type": "Cliente", "priority": 1, "interarrival_mean": 2.5}],
+    "stations": [{"name": "Guiche", "servers": 2, "service_mean": 4.0, "queue_rule": "FIFO", "server_policy": "shared"}],
     "expected": {
       "is_stable": true,
       "rho_min": 0.78,
@@ -28,12 +42,62 @@
     }
   },
   {
+    "id": "des_exam_mm2_georgia_tech",
+    "description": "Questão de prova M/M/2 (Georgia Tech): lambda=10/h (6 min), mu=6/h por servidor (10 min), 2 servidores (rho=0.833, Wq~22.7 min).",
+    "sources": [{"name": "Chegada", "entity_type": "Cliente", "priority": 1, "interarrival_mean": 6.0}],
+    "stations": [{"name": "Guiche_Duplo", "servers": 2, "service_mean": 10.0, "queue_rule": "FIFO", "server_policy": "shared"}],
+    "expected": {
+      "is_stable": true,
+      "rho_min": 0.82,
+      "rho_max": 0.85,
+      "bottleneck": "Guiche_Duplo",
+      "avg_wait_min": 15.0,
+      "avg_wait_max": 32.0
+    }
+  },
+  {
+    "id": "des_exam_priority_mm1",
+    "description": "Questão de prova Prioridade Não-Preemptiva M/M/1 (IIT Kanpur): Alta=2/h (30 min), Normal=3/h (20 min), Serviço=10/h (6 min). Wq(Alta)~3.75 min < Wq(Normal)~7.5 min.",
+    "sources": [
+      {"name": "Alta", "entity_type": "Prioritario", "priority": 0, "interarrival_mean": 30.0},
+      {"name": "Normal", "entity_type": "Normal", "priority": 1, "interarrival_mean": 20.0}
+    ],
+    "stations": [{"name": "Helpdesk", "servers": 1, "service_mean": 6.0, "queue_rule": "PRIORITY", "server_policy": "shared"}],
+    "expected": {
+      "is_stable": true,
+      "rho_min": 0.48,
+      "rho_max": 0.52,
+      "bottleneck": "Helpdesk",
+      "avg_wait_min": 4.0,
+      "avg_wait_max": 8.5,
+      "priority_wait_lt_normal": true
+    }
+  },
+  {
+    "id": "des_2_servidores_priority_overflow",
+    "description": "2 servidores com política priority_overflow: Servidor 1 atende somente Normais; Servidor 2 atende Prioritários quando há, senão consome fila Normal.",
+    "sources": [
+      {"name": "Alta", "entity_type": "Prioritario", "priority": 0, "interarrival_mean": 20.0},
+      {"name": "Normal", "entity_type": "Normal", "priority": 1, "interarrival_mean": 4.0}
+    ],
+    "stations": [{"name": "Atendimento", "servers": 2, "service_mean": 5.0, "queue_rule": "PRIORITY", "server_policy": "priority_overflow"}],
+    "expected": {
+      "is_stable": true,
+      "rho_min": 0.73,
+      "rho_max": 0.77,
+      "bottleneck": "Atendimento",
+      "avg_wait_min": 3.0,
+      "avg_wait_max": 16.0,
+      "priority_wait_lt_normal": true
+    }
+  },
+  {
     "id": "des_serie_gargalo_etapa2",
     "description": "Duas etapas em série: Triagem (2 min) e Atendimento (4.5 min), chegada 5 min.",
-    "interarrival_mean": 5.0,
+    "sources": [{"name": "Chegada", "entity_type": "Cliente", "priority": 1, "interarrival_mean": 5.0}],
     "stations": [
-      {"name": "Triagem", "servers": 1, "service_mean": 2.0},
-      {"name": "Atendimento", "servers": 1, "service_mean": 4.5}
+      {"name": "Triagem", "servers": 1, "service_mean": 2.0, "queue_rule": "FIFO", "server_policy": "shared"},
+      {"name": "Atendimento", "servers": 1, "service_mean": 4.5, "queue_rule": "FIFO", "server_policy": "shared"}
     ],
     "expected": {
       "is_stable": true,
@@ -46,9 +110,9 @@
   },
   {
     "id": "des_instavel_rho_gt_1",
-    "description": "Sistema instável: chegada média 3 min, serviço médio 4 min, 1 servidor.",
-    "interarrival_mean": 3.0,
-    "stations": [{"name": "Caixa", "servers": 1, "service_mean": 4.0}],
+    "description": "Sistema instável: chegada média 3 min, serviço médio 4 min, 1 servidor (rho=1.33 > 1).",
+    "sources": [{"name": "Chegada", "entity_type": "Cliente", "priority": 1, "interarrival_mean": 3.0}],
+    "stations": [{"name": "Caixa", "servers": 1, "service_mean": 4.0, "queue_rule": "FIFO", "server_policy": "shared"}],
     "expected": {
       "is_stable": false,
       "rho_min": 1.30,

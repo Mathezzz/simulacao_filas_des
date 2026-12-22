@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -61,7 +62,7 @@ class DistributionSampler:
 
 @dataclass
 class StationMonitor:
-    """Coleta contínua de métricas de fila e servidor após o warm-up."""
+    """Coleta contínua de métricas de fila e servidor após o warm-up, incluindo por tipo de entidade."""
 
     name: str
     servers: int
@@ -77,6 +78,9 @@ class StationMonitor:
     wait_times: list[float] = field(default_factory=list)
     service_times: list[float] = field(default_factory=list)
     total_times: list[float] = field(default_factory=list)
+    wait_by_type: dict[str, list[float]] = field(default_factory=dict)
+    completed_by_type: dict[str, int] = field(default_factory=dict)
+    server_role_counts: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def record_state(self, now: float, queue_len: int, busy_servers: int) -> None:
         if now > self.warmup:
@@ -89,11 +93,39 @@ class StationMonitor:
                 self.max_queue_len = queue_len
         self.last_event_time = now
 
+    def record_completion(
+        self,
+        entity_type: str,
+        wait: float,
+        svc_time: float,
+        total_time: float,
+        server_name: str | None = None,
+    ) -> None:
+        self.completed += 1
+        self.wait_times.append(wait)
+        self.service_times.append(svc_time)
+        self.total_times.append(total_time)
+        self.wait_by_type.setdefault(entity_type, []).append(wait)
+        self.completed_by_type[entity_type] = self.completed_by_type.get(entity_type, 0) + 1
+        if server_name:
+            counts = self.server_role_counts.setdefault(server_name, {})
+            counts[entity_type] = counts.get(entity_type, 0) + 1
+
     def finalize(self) -> dict[str, Any]:
         effective_time = max(1e-9, self.horizon - self.warmup)
         waits = np.array(self.wait_times, dtype=float) if self.wait_times else np.array([0.0])
         totals = np.array(self.total_times, dtype=float) if self.total_times else np.array([0.0])
         services = np.array(self.service_times, dtype=float) if self.service_times else np.array([0.0])
+
+        by_type = {}
+        for etype, wlist in self.wait_by_type.items():
+            arr = np.array(wlist, dtype=float)
+            by_type[etype] = {
+                "completed": self.completed_by_type.get(etype, 0),
+                "avg_wait": float(np.mean(arr)),
+                "p95_wait": float(np.percentile(arr, 95)),
+            }
+
         return {
             "station": self.name,
             "servers": self.servers,
@@ -110,11 +142,109 @@ class StationMonitor:
             "avg_queue_length": self.area_queue_len / effective_time,
             "max_queue_length": self.max_queue_len,
             "utilization": self.area_busy_servers / (effective_time * self.servers),
+            "by_entity_type": by_type,
+            "server_role_counts": self.server_role_counts,
         }
 
 
+class _PriorityOverflowStation:
+    """Estação com 2+ servidores: servidor(es) normal(is) atendem apenas fila normal (priority >= 1);
+    servidor preferencial (index 0) atende fila prioritária (priority == 0) se existir, senão fila normal.
+    """
+
+    def __init__(
+        self,
+        env: simpy.Environment,
+        servers: int,
+        capacity: int | None,
+        warmup: float,
+        svc_sampler: DistributionSampler,
+        mon: StationMonitor,
+    ) -> None:
+        self.env = env
+        self.servers = servers
+        self.capacity = capacity
+        self.warmup = warmup
+        self.svc_sampler = svc_sampler
+        self.mon = mon
+        self.prio_queue: deque[tuple[float, str, simpy.Event]] = deque()
+        self.norm_queue: deque[tuple[float, str, simpy.Event]] = deque()
+        self.busy_count = 0
+        self.arrival_signal = env.event()
+
+        # Servidor 0: preferencial para prioridade com fallback para normal
+        env.process(self._worker("Servidor_Prioritario_Fallback", allow_priority=True, allow_normal=True))
+        # Demais servidores: dedicados à fila normal
+        for idx in range(1, servers):
+            env.process(self._worker(f"Servidor_Normal_{idx}", allow_priority=False, allow_normal=True))
+
+    def total_q_len(self) -> int:
+        return len(self.prio_queue) + len(self.norm_queue)
+
+    def _wake_workers(self) -> None:
+        if not self.arrival_signal.triggered:
+            self.arrival_signal.succeed()
+        self.arrival_signal = self.env.event()
+
+    def _worker(self, server_name: str, allow_priority: bool, allow_normal: bool) -> Any:
+        while True:
+            item = None
+            if allow_priority and self.prio_queue:
+                item = self.prio_queue.popleft()
+            elif allow_normal and self.norm_queue:
+                item = self.norm_queue.popleft()
+
+            if item is None:
+                yield self.arrival_signal
+                continue
+
+            stage_arrival, entity_type, done_event = item
+            start_svc = self.env.now
+            self.busy_count += 1
+            self.mon.record_state(self.env.now, self.total_q_len(), self.busy_count)
+
+            svc_time = self.svc_sampler.sample()
+            yield self.env.timeout(svc_time)
+
+            end_svc = self.env.now
+            self.busy_count -= 1
+            self.mon.record_state(self.env.now, self.total_q_len(), self.busy_count)
+
+            wait = start_svc - stage_arrival
+            if stage_arrival >= self.warmup:
+                self.mon.record_completion(
+                    entity_type=entity_type,
+                    wait=wait,
+                    svc_time=svc_time,
+                    total_time=end_svc - stage_arrival,
+                    server_name=server_name,
+                )
+            done_event.succeed(wait)
+
+    def process_entity(self, entity_type: str, priority: int) -> Any:
+        stage_arrival = self.env.now
+        if self.capacity is not None and self.total_q_len() >= self.capacity:
+            if stage_arrival >= self.warmup:
+                self.mon.rejected += 1
+            return None
+
+        if stage_arrival >= self.warmup:
+            self.mon.arrivals += 1
+
+        done = self.env.event()
+        if priority == 0:
+            self.prio_queue.append((stage_arrival, entity_type, done))
+        else:
+            self.norm_queue.append((stage_arrival, entity_type, done))
+
+        self.mon.record_state(self.env.now, self.total_q_len(), self.busy_count)
+        self._wake_workers()
+        wait = yield done
+        return wait
+
+
 def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
-    """Executa uma réplica DES suportando múltiplos geradores, lotes, servidores paralelos e N estações em série."""
+    """Executa uma réplica DES suportando múltiplos geradores, lotes, prioridades, overflow e N estações."""
     sim_cfg = model.simulation
     base_unit = sim_cfg.base_unit
     horizon = sim_cfg.horizon
@@ -134,22 +264,46 @@ def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
     ]
 
     env = simpy.Environment()
-    resources = [simpy.Resource(env, capacity=st.servers) for st in model.stations]
     monitors = [
         StationMonitor(name=st.name, servers=st.servers, warmup=warmup, horizon=horizon)
         for st in model.stations
     ]
 
+    resources: list[Any] = []
+    overflow_stations: dict[int, _PriorityOverflowStation] = {}
+    for idx, st in enumerate(model.stations):
+        if st.server_policy == "priority_overflow":
+            resources.append(None)
+            overflow_stations[idx] = _PriorityOverflowStation(
+                env=env,
+                servers=st.servers,
+                capacity=st.queue_capacity,
+                warmup=warmup,
+                svc_sampler=service_samplers[idx],
+                mon=monitors[idx],
+            )
+        elif st.queue_rule == "PRIORITY":
+            resources.append(simpy.PriorityResource(env, capacity=st.servers))
+        else:
+            resources.append(simpy.Resource(env, capacity=st.servers))
+
     system_completed = 0
     system_total_times: list[float] = []
     system_wait_times: list[float] = []
 
-    def entity_flow(entity_arrival_time: float) -> Any:
+    def entity_flow(entity_arrival_time: float, entity_type: str, priority: int) -> Any:
         nonlocal system_completed
         total_wait = 0.0
         for idx, st in enumerate(model.stations):
-            res = resources[idx]
             mon = monitors[idx]
+            if idx in overflow_stations:
+                wait = yield env.process(overflow_stations[idx].process_entity(entity_type, priority))
+                if wait is None:
+                    return
+                total_wait += float(wait)
+                continue
+
+            res = resources[idx]
             svc_sampler = service_samplers[idx]
             stage_arrival = env.now
 
@@ -162,7 +316,8 @@ def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
                 mon.arrivals += 1
 
             mon.record_state(env.now, len(res.queue), res.count)
-            with res.request() as req:
+            req = res.request(priority=priority) if st.queue_rule == "PRIORITY" else res.request()
+            with req:
                 yield req
                 start_svc = env.now
                 mon.record_state(env.now, len(res.queue), res.count)
@@ -176,10 +331,12 @@ def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
                 wait = start_svc - stage_arrival
                 total_wait += wait
                 if stage_arrival >= warmup:
-                    mon.completed += 1
-                    mon.wait_times.append(wait)
-                    mon.service_times.append(svc_time)
-                    mon.total_times.append(end_svc - stage_arrival)
+                    mon.record_completion(
+                        entity_type=entity_type,
+                        wait=wait,
+                        svc_time=svc_time,
+                        total_time=end_svc - stage_arrival,
+                    )
 
         if entity_arrival_time >= warmup:
             system_completed += 1
@@ -199,7 +356,7 @@ def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
             for _ in range(src.batch_size):
                 if src.max_entities is not None and count >= src.max_entities:
                     break
-                env.process(entity_flow(env.now))
+                env.process(entity_flow(env.now, src.entity_type, src.priority))
                 count += 1
             iat = sampler.sample()
             yield env.timeout(iat)
@@ -209,7 +366,11 @@ def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
 
     env.run(until=horizon)
     for idx in range(len(model.stations)):
-        monitors[idx].record_state(horizon, len(resources[idx].queue), resources[idx].count)
+        if idx in overflow_stations:
+            ov = overflow_stations[idx]
+            monitors[idx].record_state(horizon, ov.total_q_len(), ov.busy_count)
+        else:
+            monitors[idx].record_state(horizon, len(resources[idx].queue), resources[idx].count)
 
     station_metrics = [m.finalize() for m in monitors]
     sys_waits = np.array(system_wait_times, dtype=float) if system_wait_times else np.array([0.0])
@@ -256,7 +417,6 @@ def run_replications(model: ProcessModel) -> dict[str, Any]:
         ci95 = 1.96 * std / math.sqrt(n) if n > 1 else 0.0
         summary[k] = {"mean": mean, "std": std, "ci95": ci95}
 
-    # Consolidação por estação
     station_summary: list[dict[str, Any]] = []
     for st_idx, st in enumerate(model.stations):
         st_entry: dict[str, Any] = {"station": st.name, "servers": st.servers}
@@ -277,6 +437,28 @@ def run_replications(model: ProcessModel) -> dict[str, Any]:
             std = float(np.std(vals, ddof=1)) if n > 1 else 0.0
             ci95 = 1.96 * std / math.sqrt(n) if n > 1 else 0.0
             st_entry[sk] = {"mean": mean, "std": std, "ci95": ci95}
+
+        # Agregar médias de espera por tipo de entidade entre as réplicas
+        entity_types = set()
+        for r in reps:
+            entity_types.update(r["stations"][st_idx].get("by_entity_type", {}).keys())
+        by_type_agg: dict[str, dict[str, float]] = {}
+        for et in sorted(entity_types):
+            waits_et = [
+                r["stations"][st_idx]["by_entity_type"][et]["avg_wait"]
+                for r in reps
+                if et in r["stations"][st_idx].get("by_entity_type", {})
+            ]
+            comp_et = [
+                r["stations"][st_idx]["by_entity_type"][et]["completed"]
+                for r in reps
+                if et in r["stations"][st_idx].get("by_entity_type", {})
+            ]
+            by_type_agg[et] = {
+                "avg_wait_mean": float(np.mean(waits_et)) if waits_et else 0.0,
+                "completed_mean": float(np.mean(comp_et)) if comp_et else 0.0,
+            }
+        st_entry["by_entity_type"] = by_type_agg
         station_summary.append(st_entry)
 
     return {
