@@ -1,0 +1,12 @@
+[
+  {
+    "id": "judge_gargalo_atendimento",
+    "process_description": "Clínica médica com Triagem (1 atendente) e Consulta (1 médico).",
+    "metrics_context": "Caso Base: Estável=True, rho_max=0.92, gargalo=Consulta, chegadas=95, saídas=92, espera_média=28.4 min, P95_espera=82.1 min, fila_média=5.6, utilização=92%. Cenário +1_servidor_Consulta: espera_média=2.1 min, P95=8.4 min, utilização=46%."
+  },
+  {
+    "id": "judge_sistema_instavel",
+    "process_description": "Central de atendimento telefônico com 2 operadores.",
+    "metrics_context": "Caso Base: Estável=False, rho_max=1.18, gargalo=Atendimento, chegadas=240, saídas=202, espera_média=94.5 min, P95_espera=210.0 min, fila_média=38.2, utilização=99.5%. Cenário +1_servidor_Atendimento: Estável=True, rho=0.79, espera_média=4.8 min, utilização=79%."
+  }
+]
