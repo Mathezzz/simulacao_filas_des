@@ -6,5 +6,7 @@ __pycache__/
 .ruff_cache/
 .langgraph_api/
 runs/
+logs/
 *.log
+*.jsonl
 .DS_Store
