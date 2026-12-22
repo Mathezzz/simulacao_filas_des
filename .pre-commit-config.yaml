@@ -1,0 +1,15 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: Ruff lint check
+        entry: .venv/Scripts/python.exe -m ruff check src tests evals app.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: pytest-deterministic
+        name: Pytest unit, integration & deterministic DES evals
+        entry: .venv/Scripts/python.exe -m pytest tests evals/deterministic -q
+        language: system
+        pass_filenames: false
+        always_run: true

@@ -1,0 +1,50 @@
+[project]
+name = "simulacao-filas-des"
+version = "0.1.0"
+description = "Agente LangGraph + SimPy para simulação de eventos discretos de filas com HITL e Streamlit"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "simpy>=4.1.1",
+    "langgraph>=1.0.0",
+    "langgraph-cli[inmem]>=0.2.0",
+    "langgraph-sdk>=0.2.0",
+    "langchain>=1.0.0",
+    "langchain-openai>=0.3.0",
+    "langchain-google-genai>=2.0.0",
+    "langchain-groq>=0.2.0",
+    "langchain-ollama>=0.2.0",
+    "streamlit>=1.35.0",
+    "pandas>=2.2.0",
+    "openpyxl>=3.1.0",
+    "scipy>=1.13.0",
+    "numpy>=1.26.0",
+    "pydantic>=2.7.0",
+    "pydantic-settings>=2.2.0",
+    "plotly>=5.22.0",
+    "jinja2>=3.1.4",
+    "python-dotenv>=1.0.1",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+    "ruff>=0.6.0",
+    "pre-commit>=3.7.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "evals/deterministic"]
+pythonpath = ["."]
+markers = [
+    "llm_judge: evals sob demanda que utilizam LLM-as-a-Judge",
+]
