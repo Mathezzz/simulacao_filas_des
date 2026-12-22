@@ -10,6 +10,7 @@ from typing import Any
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+import streamlit.components.v1 as components
 from dotenv import load_dotenv
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
@@ -78,13 +79,59 @@ def _run_step(payload: Any, thread_id: str, api_url: str, use_server: bool) -> d
     return graph.invoke(payload, config)
 
 
+def _notify_hitl_attention(interrupt_key: str) -> None:
+    """Dispara toast, sinal sonoro (Web Audio API) e foco automático na área HITL."""
+    if st.session_state.get("last_notified_interrupt") == interrupt_key:
+        return
+    st.session_state.last_notified_interrupt = interrupt_key
+    st.toast("⏸ Ação humana necessária para continuar a simulação!", icon="🔔")
+    components.html(
+        """
+        <script>
+        (function() {
+            try {
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const now = ctx.currentTime;
+                [587.33, 880.0].forEach((freq, i) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = "sine";
+                    osc.frequency.setValueAtTime(freq, now + i * 0.14);
+                    gain.gain.setValueAtTime(0.15, now + i * 0.14);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.14 + 0.25);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(now + i * 0.14);
+                    osc.stop(now + i * 0.14 + 0.25);
+                });
+            } catch (e) {}
+            try {
+                const doc = window.parent.document;
+                const target = doc.getElementById("hitl-action-section");
+                if (target) {
+                    target.scrollIntoView({ behavior: "smooth", block: "center" });
+                    setTimeout(() => {
+                        const focusable = target.parentElement?.querySelector("input, select, textarea, button");
+                        if (focusable) focusable.focus();
+                    }, 350);
+                }
+            } catch (e) {}
+        })();
+        </script>
+        """,
+        height=0,
+    )
+
+
 def _render_stepper(trace: list[dict[str, Any]], has_interrupt: bool) -> None:
     completed_nodes = {t["node"] for t in trace if t.get("status") == "completed"}
     st.subheader("Acompanhamento da Execução (LangGraph)")
-    cols = st.columns(len(PIPELINE_NODES))
-    next_marked = False
-    for idx, (node_id, label) in enumerate(PIPELINE_NODES):
-        with cols[idx]:
+    col_steps, col_logs = st.columns([1, 4])
+
+    with col_steps:
+        st.caption("Etapas")
+        next_marked = False
+        for node_id, label in PIPELINE_NODES:
             if node_id in completed_nodes:
                 st.success(f"✔ {label}")
             elif not next_marked:
@@ -96,9 +143,12 @@ def _render_stepper(trace: list[dict[str, Any]], has_interrupt: bool) -> None:
             else:
                 st.caption(f"○ {label}")
 
-    if trace:
-        with st.expander("Logs de Execução dos Nós", expanded=False):
-            st.dataframe(pd.DataFrame(trace), use_container_width=True)
+    with col_logs:
+        st.caption("Logs de Execução dos Nós")
+        if trace:
+            st.dataframe(pd.DataFrame(trace), use_container_width=True, height=380)
+        else:
+            st.info("Aguardando início da execução dos nós...")
 
 
 def main() -> None:
@@ -170,9 +220,12 @@ def main() -> None:
         intr = interrupt_list[0]
         payload = intr.value if hasattr(intr, "value") else intr.get("value", intr)
         itype = payload.get("type")
+        intr_key = f"{itype}:{payload.get('question_id', '')}:{len(state.get('execution_trace', []))}"
 
         st.divider()
+        st.markdown('<div id="hitl-action-section"></div>', unsafe_allow_html=True)
         st.subheader("Interação Humana Necessária (HITL)")
+        _notify_hitl_attention(intr_key)
 
         if itype == "confirm_mapping":
             st.write(payload.get("message"))
@@ -237,6 +290,11 @@ def main() -> None:
         st.divider()
         st.subheader("Resultados da Simulação (Caso Base vs Cenários)")
         sim_res = state["simulation_results"]
+        unit = sim_res["base"]["simulation"].get("unit", "min")
+        wait_col = f"Espera Média ({unit})"
+        p95_col = f"Espera P95 ({unit})"
+        util_col = "Utilização dos Servidores (%)"
+
         entries = [sim_res["base"], *sim_res.get("scenarios", {}).values()]
         rows = []
         for e in entries:
@@ -246,10 +304,10 @@ def main() -> None:
             rows.append(
                 {
                     "Cenário": e["name"],
-                    "Espera Média": s["avg_wait"]["mean"],
-                    "Espera P95": s["p95_wait"]["mean"],
-                    "Fila Média": s["avg_queue_length"]["mean"],
-                    "Utilização (%)": s["utilization"]["mean"] * 100,
+                    wait_col: s["avg_wait"]["mean"],
+                    p95_col: s["p95_wait"]["mean"],
+                    "Fila Média (entidades)": s["avg_queue_length"]["mean"],
+                    util_col: s["utilization"]["mean"] * 100,
                 }
             )
         df_res = pd.DataFrame(rows)
@@ -257,9 +315,23 @@ def main() -> None:
 
         c1, c2 = st.columns(2)
         with c1:
-            st.plotly_chart(px.bar(df_res, x="Cenário", y="Espera Média", title="Espera Média por Cenário"), use_container_width=True)
+            st.markdown(
+                f"**Espera Média na Fila ({unit})**",
+                help=f"Tempo médio que cada cliente/entidade aguarda na fila antes de iniciar o atendimento, medido em {unit}.",
+            )
+            st.plotly_chart(
+                px.bar(df_res, x="Cenário", y=wait_col, title=f"Espera Média na Fila ({unit}) por Cenário"),
+                use_container_width=True,
+            )
         with c2:
-            st.plotly_chart(px.bar(df_res, x="Cenário", y="Utilização (%)", title="Utilização (%) por Cenário"), use_container_width=True)
+            st.markdown(
+                "**Utilização dos Servidores / Atendentes (%)**",
+                help="Percentual do tempo em que os servidores/atendentes estiveram ocupados realizando atendimentos (vs. ociosos). Valores próximos ou acima de 100% indicam saturação e gargalo.",
+            )
+            st.plotly_chart(
+                px.bar(df_res, x="Cenário", y=util_col, title="Utilização dos Servidores (%) por Cenário"),
+                use_container_width=True,
+            )
 
         st.subheader("Análise Executiva e Recomendações")
         st.markdown(state.get("executive_summary", ""))
