@@ -38,7 +38,6 @@ class DistributionSampler:
             val = float(self.rng.normal(loc=p["mean"], scale=max(1e-9, p.get("std", 1.0))))
             return max(1e-9, self._conv(val))
         if fam == "lognormal":
-            # params: mu (log-scale) e sigma (log-scale)
             val = float(self.rng.lognormal(mean=p["mu"], sigma=max(1e-9, p["sigma"])))
             return max(1e-9, self._conv(val))
         if fam == "gamma":
@@ -115,96 +114,121 @@ class StationMonitor:
 
 
 def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
-    """Executa uma réplica DES para 1 gerador, 1 fila direta e 1 servidor (MVP simples)."""
-    if len(model.sources) != 1 or len(model.stations) != 1:
-        raise ValueError(
-            "O motor simples suporta exatamente 1 fonte e 1 estação. "
-            "Use o motor completo para múltiplas fontes/estações."
-        )
-
+    """Executa uma réplica DES suportando múltiplos geradores, lotes, servidores paralelos e N estações em série."""
     sim_cfg = model.simulation
     base_unit = sim_cfg.base_unit
     horizon = sim_cfg.horizon
     warmup = sim_cfg.warmup_duration
 
-    source = model.sources[0]
-    station = model.stations[0]
-
+    n_samplers = len(model.sources) + len(model.stations)
     ss = np.random.SeedSequence(seed)
-    arrival_seed, service_seed = [int(s.generate_state(1)[0]) for s in ss.spawn(2)]
+    seeds = [int(s.generate_state(1)[0]) for s in ss.spawn(n_samplers)]
 
-    arrival_sampler = DistributionSampler(source.interarrival_distribution, base_unit, arrival_seed)
-    service_sampler = DistributionSampler(station.service_distribution, base_unit, service_seed)
+    arrival_samplers = [
+        DistributionSampler(src.interarrival_distribution, base_unit, seeds[i])
+        for i, src in enumerate(model.sources)
+    ]
+    service_samplers = [
+        DistributionSampler(st.service_distribution, base_unit, seeds[len(model.sources) + j])
+        for j, st in enumerate(model.stations)
+    ]
 
     env = simpy.Environment()
-    resource = simpy.Resource(env, capacity=station.servers)
-    monitor = StationMonitor(
-        name=station.name,
-        servers=station.servers,
-        warmup=warmup,
-        horizon=horizon,
-    )
+    resources = [simpy.Resource(env, capacity=st.servers) for st in model.stations]
+    monitors = [
+        StationMonitor(name=st.name, servers=st.servers, warmup=warmup, horizon=horizon)
+        for st in model.stations
+    ]
 
-    def handle_entity(arrival_time: float) -> Any:
-        if station.queue_capacity is not None and len(resource.queue) >= station.queue_capacity:
-            if arrival_time >= warmup:
-                monitor.rejected += 1
-            return
+    system_completed = 0
+    system_total_times: list[float] = []
+    system_wait_times: list[float] = []
 
-        if arrival_time >= warmup:
-            monitor.arrivals += 1
+    def entity_flow(entity_arrival_time: float) -> Any:
+        nonlocal system_completed
+        total_wait = 0.0
+        for idx, st in enumerate(model.stations):
+            res = resources[idx]
+            mon = monitors[idx]
+            svc_sampler = service_samplers[idx]
+            stage_arrival = env.now
 
-        monitor.record_state(env.now, len(resource.queue), resource.count)
-        with resource.request() as req:
-            yield req
-            start_service = env.now
-            monitor.record_state(env.now, len(resource.queue), resource.count)
+            if st.queue_capacity is not None and len(res.queue) >= st.queue_capacity:
+                if stage_arrival >= warmup:
+                    mon.rejected += 1
+                return
 
-            svc_time = service_sampler.sample()
-            yield env.timeout(svc_time)
+            if stage_arrival >= warmup:
+                mon.arrivals += 1
 
-            end_service = env.now
-            monitor.record_state(env.now, len(resource.queue), resource.count)
+            mon.record_state(env.now, len(res.queue), res.count)
+            with res.request() as req:
+                yield req
+                start_svc = env.now
+                mon.record_state(env.now, len(res.queue), res.count)
 
-            if arrival_time >= warmup:
-                wait = start_service - arrival_time
-                monitor.completed += 1
-                monitor.wait_times.append(wait)
-                monitor.service_times.append(svc_time)
-                monitor.total_times.append(end_service - arrival_time)
+                svc_time = svc_sampler.sample()
+                yield env.timeout(svc_time)
 
-    def entity_generator() -> Any:
-        first = convert_time(source.first_arrival, source.first_arrival_unit, base_unit)
+                end_svc = env.now
+                mon.record_state(env.now, len(res.queue), res.count)
+
+                wait = start_svc - stage_arrival
+                total_wait += wait
+                if stage_arrival >= warmup:
+                    mon.completed += 1
+                    mon.wait_times.append(wait)
+                    mon.service_times.append(svc_time)
+                    mon.total_times.append(end_svc - stage_arrival)
+
+        if entity_arrival_time >= warmup:
+            system_completed += 1
+            system_wait_times.append(total_wait)
+            system_total_times.append(env.now - entity_arrival_time)
+
+    def make_generator(src_idx: int) -> Any:
+        src = model.sources[src_idx]
+        sampler = arrival_samplers[src_idx]
+        first = convert_time(src.first_arrival, src.first_arrival_unit, base_unit)
         if first > 0:
             yield env.timeout(first)
         count = 0
         while True:
-            if source.max_entities is not None and count >= source.max_entities:
+            if src.max_entities is not None and count >= src.max_entities:
                 break
-            env.process(handle_entity(env.now))
-            count += 1
-            iat = arrival_sampler.sample()
+            for _ in range(src.batch_size):
+                if src.max_entities is not None and count >= src.max_entities:
+                    break
+                env.process(entity_flow(env.now))
+                count += 1
+            iat = sampler.sample()
             yield env.timeout(iat)
 
-    env.process(entity_generator())
-    env.run(until=horizon)
-    monitor.record_state(horizon, len(resource.queue), resource.count)
+    for i in range(len(model.sources)):
+        env.process(make_generator(i))
 
-    station_metrics = monitor.finalize()
+    env.run(until=horizon)
+    for idx in range(len(model.stations)):
+        monitors[idx].record_state(horizon, len(resources[idx].queue), resources[idx].count)
+
+    station_metrics = [m.finalize() for m in monitors]
+    sys_waits = np.array(system_wait_times, dtype=float) if system_wait_times else np.array([0.0])
+    sys_totals = np.array(system_total_times, dtype=float) if system_total_times else np.array([0.0])
+
     return {
         "seed": seed,
         "unit": base_unit.value,
         "horizon": horizon,
         "warmup": warmup,
-        "stations": [station_metrics],
+        "stations": station_metrics,
         "system": {
-            "total_arrivals": station_metrics["arrivals"],
-            "total_completed": station_metrics["completed"],
-            "avg_wait": station_metrics["avg_wait"],
-            "p95_wait": station_metrics["p95_wait"],
-            "avg_system_time": station_metrics["avg_system_time"],
-            "avg_queue_length": station_metrics["avg_queue_length"],
-            "utilization": station_metrics["utilization"],
+            "total_arrivals": station_metrics[0]["arrivals"],
+            "total_completed": system_completed,
+            "avg_wait": float(np.mean(sys_waits)),
+            "p95_wait": float(np.percentile(sys_waits, 95)),
+            "avg_system_time": float(np.mean(sys_totals)),
+            "avg_queue_length": sum(m["avg_queue_length"] for m in station_metrics),
+            "utilization": max(m["utilization"] for m in station_metrics),
         },
     }
 
@@ -232,15 +256,41 @@ def run_replications(model: ProcessModel) -> dict[str, Any]:
         ci95 = 1.96 * std / math.sqrt(n) if n > 1 else 0.0
         summary[k] = {"mean": mean, "std": std, "ci95": ci95}
 
+    # Consolidação por estação
+    station_summary: list[dict[str, Any]] = []
+    for st_idx, st in enumerate(model.stations):
+        st_entry: dict[str, Any] = {"station": st.name, "servers": st.servers}
+        for sk in [
+            "arrivals",
+            "rejected",
+            "completed",
+            "avg_wait",
+            "p50_wait",
+            "p90_wait",
+            "p95_wait",
+            "avg_queue_length",
+            "max_queue_length",
+            "utilization",
+        ]:
+            vals = np.array([r["stations"][st_idx][sk] for r in reps], dtype=float)
+            mean = float(np.mean(vals))
+            std = float(np.std(vals, ddof=1)) if n > 1 else 0.0
+            ci95 = 1.96 * std / math.sqrt(n) if n > 1 else 0.0
+            st_entry[sk] = {"mean": mean, "std": std, "ci95": ci95}
+        station_summary.append(st_entry)
+
     return {
         "replications": n,
         "unit": model.simulation.base_unit.value,
         "summary": summary,
+        "stations_summary": station_summary,
         "replication_details": reps,
     }
 
 
-def check_littles_law(avg_queue_len: float, arrival_rate: float, avg_wait: float, tol: float = 0.20) -> dict[str, Any]:
+def check_littles_law(
+    avg_queue_len: float, arrival_rate: float, avg_wait: float, tol: float = 0.20
+) -> dict[str, Any]:
     """Verifica consistência pela Lei de Little (Lq = lambda * Wq) em sistemas estáveis."""
     expected_lq = arrival_rate * avg_wait
     denom = max(expected_lq, 1e-6)
