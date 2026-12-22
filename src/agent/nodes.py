@@ -24,10 +24,11 @@ from src.models.process_schema import (
     StationSpec,
     TimeUnit,
 )
-from src.providers.llm import get_chat_model
+from src.providers.llm import get_chat_model, invoke_with_logging
 from src.reporting.report_builder import build_reports
 from src.sim.compiler import validate_and_compile_model
 from src.sim.scenarios import run_base_and_scenarios
+from src.utils.logger import get_app_logger
 
 
 def _now_iso() -> str:
@@ -35,6 +36,7 @@ def _now_iso() -> str:
 
 
 def _append_trace(state: SimulationAgentState, node: str, status: str, summary: str) -> list[ExecutionStep]:
+    get_app_logger("simulacao_des.graph").info("[NODE] node=%s status=%s summary=%s", node, status, summary)
     trace = list(state.get("execution_trace") or [])
     trace.append({"node": node, "status": status, "summary": summary, "timestamp": _now_iso()})
     return trace
@@ -347,7 +349,7 @@ def generate_report_node(state: SimulationAgentState) -> dict[str, Any]:
 
     try:
         llm = get_chat_model(temperature=0.2)
-        exec_summary = str(llm.invoke(prompt).content)
+        exec_summary = str(invoke_with_logging(llm, prompt, caller="generate_report_node").content)
     except Exception:
         exec_summary = (
             f"No caso base, a utilização foi de {s['utilization']['mean']*100:.1f}% "
