@@ -11,6 +11,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py .
 COPY langgraph.json .
+COPY .streamlit/ ./.streamlit/
 COPY src/ ./src/
 COPY data/ ./data/
 COPY skills/ ./skills/

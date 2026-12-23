@@ -11,6 +11,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 import streamlit.components.v1 as components
+import streamlit_shadcn_ui as ui
 from dotenv import load_dotenv
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
@@ -151,8 +152,38 @@ def _render_stepper(trace: list[dict[str, Any]], has_interrupt: bool) -> None:
             st.info("Aguardando início da execução dos nós...")
 
 
+def _inject_blue_theme() -> None:
+    st.markdown(
+        """
+        <style>
+        .ac-hero {
+            background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 55%, #2563EB 100%);
+            color: #FFFFFF;
+            padding: 1.25rem 1.5rem;
+            border-radius: 12px;
+            margin-bottom: 1rem;
+            box-shadow: 0 4px 14px rgba(37, 99, 235, 0.18);
+        }
+        .ac-hero h1 { color: #FFFFFF !important; margin: 0 0 0.25rem 0; font-size: 1.65rem; }
+        .ac-hero p { color: #DBEAFE; margin: 0; font-size: 0.95rem; }
+        div[data-testid="stSidebar"] { border-right: 1px solid #DBEAFE; }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def main() -> None:
-    st.title("Simulação de Filas com Eventos Discretos (LangGraph + SimPy)")
+    _inject_blue_theme()
+    st.markdown(
+        """
+        <div class="ac-hero">
+            <h1>Simulação de Filas com Eventos Discretos</h1>
+            <p>LangGraph + SimPy • Modelagem estatística, Human-in-the-Loop e dimensionamento inteligente</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     api_url = os.getenv("LANGGRAPH_API_URL", "http://localhost:2024")
     server_online = _check_langgraph_server(api_url)
@@ -164,9 +195,10 @@ def main() -> None:
 
     with st.sidebar:
         st.header("Configuração")
-        st.caption(
-            f"LangGraph Server (`langgraph.json`): {'🟢 Online' if server_online else '🟡 Offline (usando modo local)'}"
+        status_label = (
+            "🟢 Agente IA: Conectado (API)" if server_online else "🟢 Agente IA: Ativo (Integrado)"
         )
+        ui.badges(badge_list=[(status_label, "secondary")], class_name="mb-2")
         use_sample = st.selectbox(
             "Dataset de Exemplo",
             ["Nenhum (enviar arquivo)", "atendimento_simples.csv", "processo_duas_etapas.xlsx"],
@@ -323,6 +355,37 @@ def main() -> None:
                 }
             )
         df_res = pd.DataFrame(rows)
+        base_sum = sim_res["base"]["simulation"]["summary"]
+        k1, k2, k3, k4 = st.columns(4)
+        with k1:
+            ui.metric_card(
+                title=f"Espera Média ({unit})",
+                content=f"{base_sum['avg_wait']['mean']:.2f}",
+                description="Caso Base",
+                key="kpi_wait",
+            )
+        with k2:
+            ui.metric_card(
+                title=f"Espera P95 ({unit})",
+                content=f"{base_sum['p95_wait']['mean']:.2f}",
+                description="95% dos clientes",
+                key="kpi_p95",
+            )
+        with k3:
+            ui.metric_card(
+                title="Fila Média",
+                content=f"{base_sum['avg_queue_length']['mean']:.2f}",
+                description="Entidades aguardando",
+                key="kpi_q",
+            )
+        with k4:
+            ui.metric_card(
+                title="Utilização Servidores",
+                content=f"{base_sum['utilization']['mean'] * 100:.1f}%",
+                description="Taxa de ocupação",
+                key="kpi_util",
+            )
+
         st.dataframe(df_res, use_container_width=True)
 
         c1, c2 = st.columns(2)
@@ -331,19 +394,27 @@ def main() -> None:
                 f"**Espera Média na Fila ({unit})**",
                 help=f"Tempo médio que cada cliente/entidade aguarda na fila antes de iniciar o atendimento, medido em {unit}.",
             )
-            st.plotly_chart(
-                px.bar(df_res, x="Cenário", y=wait_col, title=f"Espera Média na Fila ({unit}) por Cenário"),
-                use_container_width=True,
+            fig_wait = px.bar(
+                df_res,
+                x="Cenário",
+                y=wait_col,
+                title=f"Espera Média na Fila ({unit}) por Cenário",
+                color_discrete_sequence=["#2563EB"],
             )
+            st.plotly_chart(fig_wait, use_container_width=True)
         with c2:
             st.markdown(
                 "**Utilização dos Servidores / Atendentes (%)**",
                 help="Percentual do tempo em que os servidores/atendentes estiveram ocupados realizando atendimentos (vs. ociosos). Valores próximos ou acima de 100% indicam saturação e gargalo.",
             )
-            st.plotly_chart(
-                px.bar(df_res, x="Cenário", y=util_col, title="Utilização dos Servidores (%) por Cenário"),
-                use_container_width=True,
+            fig_util = px.bar(
+                df_res,
+                x="Cenário",
+                y=util_col,
+                title="Utilização dos Servidores (%) por Cenário",
+                color_discrete_sequence=["#1D4ED8"],
             )
+            st.plotly_chart(fig_util, use_container_width=True)
 
         st.subheader("Análise Executiva e Recomendações")
         st.markdown(state.get("executive_summary", ""))
