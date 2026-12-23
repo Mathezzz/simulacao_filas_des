@@ -6,6 +6,7 @@ from typing import Any
 from src.models.process_schema import ProcessModel, ScenarioSpec
 from src.sim.compiler import validate_and_compile_model
 from src.sim.engine import check_littles_law, run_replications
+from src.sim.sizing import auto_size_for_sla
 
 
 def build_default_scenarios(model: ProcessModel) -> list[ScenarioSpec]:
@@ -86,5 +87,8 @@ def run_base_and_scenarios(model: ProcessModel) -> dict[str, Any]:
                 "description": sc.description,
                 "error": str(exc),
             }
+
+    if model.simulation.sla_target is not None:
+        results["auto_sizing"] = auto_size_for_sla(model, model.simulation.sla_target)
 
     return results
