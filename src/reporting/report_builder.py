@@ -85,14 +85,26 @@ _HTML_TEMPLATE = Template("""<!DOCTYPE html>
 
 def build_mermaid_diagram(model: ProcessModel) -> str:
     lines = ["flowchart LR"]
+    st_idx = {st.name: j for j, st in enumerate(model.stations)}
     for i, src in enumerate(model.sources):
         lines.append(f'    G{i}["EntityGenerator: {src.name}"] --> Q0')
     for j, st in enumerate(model.stations):
         lines.append(f'    Q{j}["Queue: {st.name}"] --> S{j}["Server ({st.servers}x): {st.name}"]')
-        if j + 1 < len(model.stations):
-            lines.append(f"    S{j} --> Q{j + 1}")
+        if st.renege_distribution is not None:
+            lines.append(f'    Q{j} -. "Abandono" .-> Reneged{j}["Reneged ({st.name})"]')
+        if st.routes:
+            for r in st.routes:
+                pct = f"{r.probability * 100:.0f}%"
+                if r.target_station and r.target_station in st_idx:
+                    tj = st_idx[r.target_station]
+                    lines.append(f'    S{j} -- "{pct}" --> Q{tj}')
+                else:
+                    lines.append(f'    S{j} -- "{pct}" --> Sink["EntitySink"]')
         else:
-            lines.append(f'    S{j} --> Sink["EntitySink"]')
+            if j + 1 < len(model.stations):
+                lines.append(f"    S{j} --> Q{j + 1}")
+            else:
+                lines.append(f'    S{j} --> Sink["EntitySink"]')
     return "\n".join(lines)
 
 

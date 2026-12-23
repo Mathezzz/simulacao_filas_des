@@ -113,6 +113,18 @@ class ArrivalSource(BaseModel):
     provenance: Provenance = Provenance.PROVISIONAL_ASSUMPTION
 
 
+class RouteOption(BaseModel):
+    """Rota condicional após término do serviço em uma estação."""
+
+    target_station: str | None = Field(
+        default=None, description="Nome da próxima estação; None encerra no EntitySink."
+    )
+    probability: float = Field(default=1.0, gt=0.0, le=1.0)
+    entity_type: str | None = Field(
+        default=None, description="Opcional: restringe esta rota a um tipo específico de entidade."
+    )
+
+
 class StationSpec(BaseModel):
     """Estação de atendimento análoga a Queue + Server/Resource no JaamSim."""
 
@@ -122,6 +134,12 @@ class StationSpec(BaseModel):
     queue_capacity: int | None = Field(default=None, ge=1)
     servers: int = Field(default=1, ge=1)
     service_distribution: DistributionSpec
+    renege_distribution: DistributionSpec | None = Field(
+        default=None, description="Paciência máxima na fila antes de abandonar (reneging)."
+    )
+    routes: list[RouteOption] = Field(
+        default_factory=list, description="Rotas condicionais após atendimento; vazio = sequencial."
+    )
     provenance: Provenance = Provenance.PROVISIONAL_ASSUMPTION
 
     @model_validator(mode="after")
@@ -139,6 +157,15 @@ class ScenarioSpec(BaseModel):
     station_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
+class SLATarget(BaseModel):
+    """Meta de nível de serviço para dimensionamento automático de servidores."""
+
+    max_avg_wait: float | None = Field(default=None, gt=0)
+    max_p95_wait: float | None = Field(default=None, gt=0)
+    max_renege_rate: float | None = Field(default=None, ge=0, le=1.0)
+    max_servers_to_try: int = Field(default=10, ge=1, le=50)
+
+
 class SimulationConfig(BaseModel):
     """Parâmetros de controle da simulação."""
 
@@ -148,6 +175,7 @@ class SimulationConfig(BaseModel):
     replications: int = Field(default=20, ge=1, le=200)
     base_seed: int = 42
     scenarios: list[ScenarioSpec] = Field(default_factory=list)
+    sla_target: SLATarget | None = None
 
     @model_validator(mode="after")
     def _validate_warmup(self) -> SimulationConfig:

@@ -74,6 +74,7 @@ class StationMonitor:
     max_queue_len: int = 0
     arrivals: int = 0
     rejected: int = 0
+    reneged: int = 0
     completed: int = 0
     wait_times: list[float] = field(default_factory=list)
     service_times: list[float] = field(default_factory=list)
@@ -131,6 +132,8 @@ class StationMonitor:
             "servers": self.servers,
             "arrivals": self.arrivals,
             "rejected": self.rejected,
+            "reneged": self.reneged,
+            "renege_rate": self.reneged / max(1, self.arrivals),
             "completed": self.completed,
             "avg_wait": float(np.mean(waits)),
             "p50_wait": float(np.percentile(waits, 50)),
@@ -250,7 +253,7 @@ def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
     horizon = sim_cfg.horizon
     warmup = sim_cfg.warmup_duration
 
-    n_samplers = len(model.sources) + len(model.stations)
+    n_samplers = len(model.sources) + len(model.stations) + len(model.stations) + 1
     ss = np.random.SeedSequence(seed)
     seeds = [int(s.generate_state(1)[0]) for s in ss.spawn(n_samplers)]
 
@@ -262,6 +265,15 @@ def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
         DistributionSampler(st.service_distribution, base_unit, seeds[len(model.sources) + j])
         for j, st in enumerate(model.stations)
     ]
+    renege_samplers = {
+        j: DistributionSampler(
+            st.renege_distribution, base_unit, seeds[len(model.sources) + len(model.stations) + j]
+        )
+        for j, st in enumerate(model.stations)
+        if st.renege_distribution is not None
+    }
+    route_rng = np.random.default_rng(np.random.PCG64(seeds[-1]))
+    station_idx_map = {st.name: i for i, st in enumerate(model.stations)}
 
     env = simpy.Environment()
     monitors = [
@@ -291,16 +303,37 @@ def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
     system_total_times: list[float] = []
     system_wait_times: list[float] = []
 
+    def _pick_next_station(curr_idx: int, entity_type: str) -> int | None:
+        st = model.stations[curr_idx]
+        if not st.routes:
+            return curr_idx + 1 if curr_idx + 1 < len(model.stations) else None
+        candidates = [r for r in st.routes if r.entity_type is None or r.entity_type == entity_type]
+        if not candidates:
+            candidates = list(st.routes)
+        probs = np.array([c.probability for c in candidates], dtype=float)
+        probs = probs / probs.sum()
+        chosen = candidates[int(route_rng.choice(len(candidates), p=probs))]
+        if chosen.target_station is None:
+            return None
+        return station_idx_map.get(chosen.target_station)
+
     def entity_flow(entity_arrival_time: float, entity_type: str, priority: int) -> Any:
         nonlocal system_completed
         total_wait = 0.0
-        for idx, st in enumerate(model.stations):
+        idx: int | None = 0
+        hops = 0
+        max_hops = 50
+
+        while idx is not None and hops < max_hops:
+            hops += 1
+            st = model.stations[idx]
             mon = monitors[idx]
             if idx in overflow_stations:
                 wait = yield env.process(overflow_stations[idx].process_entity(entity_type, priority))
                 if wait is None:
                     return
                 total_wait += float(wait)
+                idx = _pick_next_station(idx, entity_type)
                 continue
 
             res = resources[idx]
@@ -318,7 +351,17 @@ def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
             mon.record_state(env.now, len(res.queue), res.count)
             req = res.request(priority=priority) if st.queue_rule == "PRIORITY" else res.request()
             with req:
-                yield req
+                if idx in renege_samplers:
+                    patience = renege_samplers[idx].sample()
+                    results = yield req | env.timeout(patience)
+                    if req not in results:
+                        if stage_arrival >= warmup:
+                            mon.reneged += 1
+                        mon.record_state(env.now, len(res.queue), res.count)
+                        return
+                else:
+                    yield req
+
                 start_svc = env.now
                 mon.record_state(env.now, len(res.queue), res.count)
 
@@ -337,6 +380,7 @@ def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
                         svc_time=svc_time,
                         total_time=end_svc - stage_arrival,
                     )
+            idx = _pick_next_station(idx, entity_type)
 
         if entity_arrival_time >= warmup:
             system_completed += 1
@@ -385,6 +429,7 @@ def run_single_replication(model: ProcessModel, seed: int) -> dict[str, Any]:
         "system": {
             "total_arrivals": station_metrics[0]["arrivals"],
             "total_completed": system_completed,
+            "total_reneged": sum(m["reneged"] for m in station_metrics),
             "avg_wait": float(np.mean(sys_waits)),
             "p95_wait": float(np.percentile(sys_waits, 95)),
             "avg_system_time": float(np.mean(sys_totals)),
@@ -403,6 +448,7 @@ def run_replications(model: ProcessModel) -> dict[str, Any]:
     metric_keys = [
         "total_arrivals",
         "total_completed",
+        "total_reneged",
         "avg_wait",
         "p95_wait",
         "avg_system_time",
@@ -423,6 +469,8 @@ def run_replications(model: ProcessModel) -> dict[str, Any]:
         for sk in [
             "arrivals",
             "rejected",
+            "reneged",
+            "renege_rate",
             "completed",
             "avg_wait",
             "p50_wait",
