@@ -1,12 +1,16 @@
 # Simulação de Filas com Eventos Discretos (LangGraph + SimPy + Streamlit)
 
+[![CI](https://github.com/Mathezzz/simulacao_filas_des/actions/workflows/ci.yml/badge.svg)](https://github.com/Mathezzz/simulacao_filas_des/actions/workflows/ci.yml)
+
 Agente de simulação de eventos discretos (**DES**) construído com **LangGraph** (exposto via `langgraph.json`), motor de simulação em **Python (`SimPy`)** análogo ao modelo de objetos do JaamSim (`EntityGenerator → Queue → Server → EntitySink`) e frontend interativo em **Streamlit** com acompanhamento em tempo real e **Human-in-the-Loop (HITL)**.
 
 ## Funcionalidades Principais
 
 - **Motor DES (`src/sim/engine.py`, `src/sim/compiler.py`)**:
   - Execução em `SimPy` com sementes independentes (`PCG64`), controle de warm-up (`InitializationDuration`) e cálculo de média e IC 95% entre réplicas.
-  - Suporte a fila simples ($M/M/1$), servidores paralelos ($M/M/c$), múltiplas fontes, estações em série, chegadas em lote (`batch_size`), filas com prioridade não-preemptiva (`PRIORITY`) e política mista de 2 servidores (`priority_overflow`: 1 servidor normal + 1 preferencial para prioridade com fallback para fila normal).
+  - Suporte a fila simples ($M/M/1$), servidores paralelos ($M/M/c$), múltiplas fontes, estações em série, chegadas em lote (`batch_size`), filas com prioridade não-preemptiva (`PRIORITY`), política mista de 2 servidores (`priority_overflow`), roteamento condicional (`Branch` em `routes`), abandono por paciência (`renege_distribution`) e dimensionamento automático por SLA (`src/sim/sizing.py`).
+- **Entrada por Dados ou Texto (`Text-to-ProcessModel`)**:
+  - Aceita arquivos `.csv`/`.xlsx` ou descrição textual livre / questão de fila sem arquivo, extraindo o modelo preliminar e acionando HITL para lacunas materiais.
 - **Schema Intermediário (`src/models/process_schema.py`)**:
   - Modelo Pydantic v2 com unidades explícitas (`s`, `min`, `h`, `d`) e proveniência (`data_observed`, `user_confirmed`, `provisional_assumption`).
 - **Profiling Estatístico (`src/data/`)**:
