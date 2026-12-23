@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -14,18 +15,23 @@ _TZ = ZoneInfo("America/Sao_Paulo")
 
 
 def get_app_logger(name: str = "simulacao_des") -> logging.Logger:
-    """Retorna logger estruturado para logs gerais da aplicação em logs/app.log."""
+    """Retorna logger estruturado para logs/app.log e stdout (Google Cloud Logging)."""
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(name)
     if not logger.handlers:
         logger.setLevel(logging.INFO)
-        handler = logging.FileHandler(APP_LOG_PATH, encoding="utf-8")
+        logger.propagate = False
         formatter = logging.Formatter(
             fmt="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         )
-        handler.setFormatter(formatter)
-        logger.addHandler(handler)
+        file_handler = logging.FileHandler(APP_LOG_PATH, encoding="utf-8")
+        file_handler.setFormatter(formatter)
+        logger.addHandler(file_handler)
+
+        stream_handler = logging.StreamHandler(sys.stdout)
+        stream_handler.setFormatter(formatter)
+        logger.addHandler(stream_handler)
     return logger
 
 
@@ -61,9 +67,10 @@ def log_ai_usage(
     status: str = "ok",
     error: str | None = None,
 ) -> None:
-    """Registra consumo de tokens em logs/ai_usage.jsonl e resumo pesquisável em logs/app.log."""
+    """Registra consumo de tokens em logs/ai_usage.jsonl e emite JSON estruturado no stdout (Cloud Logging)."""
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     record = {
+        "severity": "ERROR" if status == "error" else "INFO",
         "timestamp": datetime.now(_TZ).isoformat(timespec="seconds"),
         "category": "AI",
         "caller": caller,
@@ -76,8 +83,12 @@ def log_ai_usage(
         "status": status,
         "error": error,
     }
+    line = json.dumps(record, ensure_ascii=False)
     with AI_LOG_PATH.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        f.write(line + "\n")
+
+    # Emite JSON estruturado no stdout para indexação automática no Google Cloud Logging
+    print(line, file=sys.stdout, flush=True)
 
     logger = get_app_logger("simulacao_des.ai")
     logger.info(
