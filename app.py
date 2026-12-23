@@ -173,8 +173,14 @@ def main() -> None:
         )
         uploaded = st.file_uploader("Ou envie CSV / XLSX", type=["csv", "xlsx", "xls"])
         process_desc = st.text_area(
-            "Descrição do Processo",
+            "Descrição do Processo (ou questão de fila)",
             value="Atendimento de clientes em fila única com registro de chegada, início e fim.",
+        )
+        sla_max_wait = st.number_input(
+            "Meta SLA: Espera Média Máxima (min, 0 = desativado)",
+            min_value=0.0,
+            value=0.0,
+            step=1.0,
         )
 
         if st.button("Novo Experimento", use_container_width=True):
@@ -196,12 +202,17 @@ def main() -> None:
         elif use_sample != "Nenhum (enviar arquivo)":
             file_path = str(Path("data/samples") / use_sample)
 
-        if not file_path:
-            st.error("Selecione um dataset de exemplo ou envie um arquivo CSV/XLSX.")
+        if not file_path and not process_desc.strip():
+            st.error("Informe uma descrição do processo ou selecione um arquivo CSV/XLSX.")
         else:
+            init_payload: dict[str, Any] = {"process_description": process_desc}
+            if file_path:
+                init_payload["file_path"] = file_path
+            if sla_max_wait > 0:
+                init_payload["sla_max_avg_wait"] = float(sla_max_wait)
             with st.spinner("Executando etapas iniciais no LangGraph..."):
                 st.session_state.agent_state = _run_step(
-                    {"process_description": process_desc, "file_path": file_path},
+                    init_payload,
                     st.session_state.thread_id,
                     api_url,
                     server_online,
@@ -336,6 +347,17 @@ def main() -> None:
 
         st.subheader("Análise Executiva e Recomendações")
         st.markdown(state.get("executive_summary", ""))
+
+        if "auto_sizing" in sim_res:
+            sz = sim_res["auto_sizing"]
+            st.subheader("Dimensionamento Automático (Meta de SLA)")
+            if sz["target_met"]:
+                st.success(
+                    f"Meta atingida! Recomendação: **{sz['recommended_servers']} servidor(es)** na estação **{sz['recommended_station']}**."
+                )
+            else:
+                st.warning("Meta de SLA não foi atingida dentro do limite de servidores testados.")
+            st.dataframe(pd.DataFrame(sz["history"]), use_container_width=True)
 
         d1, d2, d3 = st.columns(3)
         with d1:

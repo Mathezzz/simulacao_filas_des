@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any
 
 from langgraph.types import interrupt
+from pydantic import BaseModel, Field
 
 from src.agent.state import ExecutionStep, SimulationAgentState
 from src.data.distributions import (
@@ -21,6 +23,7 @@ from src.models.process_schema import (
     ProcessModel,
     Provenance,
     SimulationConfig,
+    SLATarget,
     StationSpec,
     TimeUnit,
 )
@@ -40,6 +43,85 @@ def _append_trace(state: SimulationAgentState, node: str, status: str, summary: 
     trace = list(state.get("execution_trace") or [])
     trace.append({"node": node, "status": status, "summary": summary, "timestamp": _now_iso()})
     return trace
+
+
+class _TextExtraction(BaseModel):
+    interarrival_mean_minutes: float | None = Field(default=None, description="Intervalo médio entre chegadas em minutos, se explícito no texto.")
+    service_mean_minutes: float | None = Field(default=None, description="Tempo médio de atendimento em minutos, se explícito no texto.")
+    servers: int | None = Field(default=None, description="Número de servidores/atendentes paralelos, se explícito no texto.")
+    station_name: str = Field(default="Atendimento")
+
+
+def _regex_extract_text(desc: str) -> dict[str, Any]:
+    iat = None
+    svc = None
+    srv = None
+    m_iat = re.search(r"chega\w*[^0-9]*(\d+(?:[.,]\d+)?)\s*min", desc, re.IGNORECASE)
+    if m_iat:
+        iat = float(m_iat.group(1).replace(",", "."))
+    m_svc = re.search(r"(?:atendimento|servi[cç]o)[^0-9]*(\d+(?:[.,]\d+)?)\s*min", desc, re.IGNORECASE)
+    if m_svc:
+        svc = float(m_svc.group(1).replace(",", "."))
+    m_srv = re.search(r"(\d+)\s*(?:servidor|atendente|guich[eê]|operador)", desc, re.IGNORECASE)
+    if m_srv:
+        srv = int(m_srv.group(1))
+    return {
+        "interarrival_mean_minutes": iat,
+        "service_mean_minutes": svc,
+        "servers": srv,
+        "station_name": "Atendimento",
+    }
+
+
+def parse_text_process_node(state: SimulationAgentState) -> dict[str, Any]:
+    """Extrai parâmetros iniciais de fila diretamente de texto livre (Text-to-ProcessModel)."""
+    desc = state.get("process_description", "")
+    extracted: dict[str, Any]
+    try:
+        llm = get_chat_model(temperature=0.0).with_structured_output(_TextExtraction)
+        prompt = (
+            "Extraia apenas os parâmetros explicitamente informados no texto abaixo para uma fila. "
+            "Se algum valor não estiver explícito, retorne null (não invente).\n\n"
+            f"Texto: {desc}"
+        )
+        res = invoke_with_logging(llm, prompt, caller="parse_text_process_node")
+        extracted = res.model_dump() if isinstance(res, BaseModel) else _regex_extract_text(desc)
+    except Exception:
+        extracted = _regex_extract_text(desc)
+
+    iat_val = extracted.get("interarrival_mean_minutes")
+    svc_val = extracted.get("service_mean_minutes")
+    iat_spec = (
+        DistributionSpec(
+            family="exponential",
+            params={"mean": float(iat_val)},
+            unit=TimeUnit.MINUTES,
+            provenance=Provenance.USER_CONFIRMED,
+        ).model_dump()
+        if iat_val and iat_val > 0
+        else None
+    )
+    svc_spec = (
+        DistributionSpec(
+            family="exponential",
+            params={"mean": float(svc_val)},
+            unit=TimeUnit.MINUTES,
+            provenance=Provenance.USER_CONFIRMED,
+        ).model_dump()
+        if svc_val and svc_val > 0
+        else None
+    )
+
+    return {
+        "distribution_report": {"interarrival": iat_spec, "service": svc_spec, "notes": ["Extraído via Text-to-ProcessModel."]},
+        "text_extraction": extracted,
+        "execution_trace": _append_trace(
+            state,
+            "parse_text_process",
+            "completed",
+            f"Texto analisado (chegada={iat_val}, serviço={svc_val}, servidores={extracted.get('servers')}).",
+        ),
+    }
 
 
 def profile_data_node(state: SimulationAgentState) -> dict[str, Any]:
@@ -174,8 +256,10 @@ def draft_process_model_node(state: SimulationAgentState) -> dict[str, Any]:
     # Pergunta de alta prioridade sobre número de servidores se ainda não confirmado
     hitl_hist = state.get("hitl_history") or []
     answered_ids = {h.get("id") for h in hitl_hist}
+    text_ext = state.get("text_extraction") or {}
+    ext_servers = text_ext.get("servers")
 
-    servers_val = 1
+    servers_val = max(1, int(ext_servers)) if ext_servers else 1
     for h in hitl_hist:
         if h.get("id") == "q_servers":
             servers_val = max(1, int(h.get("answer", 1)))
@@ -194,7 +278,7 @@ def draft_process_model_node(state: SimulationAgentState) -> dict[str, Any]:
                 provenance=Provenance.USER_CONFIRMED,
             )
 
-    if "q_servers" not in answered_ids:
+    if "q_servers" not in answered_ids and not ext_servers:
         questions.append(
             PendingQuestion(
                 id="q_servers",
@@ -223,6 +307,9 @@ def draft_process_model_node(state: SimulationAgentState) -> dict[str, Any]:
         )
     )
 
+    sla_wait = state.get("sla_max_avg_wait")
+    sla_target = SLATarget(max_avg_wait=float(sla_wait)) if sla_wait and float(sla_wait) > 0 else None
+
     pending = [q for q in questions if q.id not in answered_ids]
     model = ProcessModel(
         name="Modelo_Fila_Operacional",
@@ -236,13 +323,13 @@ def draft_process_model_node(state: SimulationAgentState) -> dict[str, Any]:
         ],
         stations=[
             StationSpec(
-                name="Atendimento",
+                name=text_ext.get("station_name") or "Atendimento",
                 servers=servers_val,
                 service_distribution=svc_spec,
-                provenance=Provenance.USER_CONFIRMED if "q_servers" in answered_ids else svc_spec.provenance,
+                provenance=Provenance.USER_CONFIRMED if ("q_servers" in answered_ids or ext_servers) else svc_spec.provenance,
             )
         ],
-        simulation=SimulationConfig(horizon=480.0, warmup_duration=60.0, replications=20),
+        simulation=SimulationConfig(horizon=480.0, warmup_duration=60.0, replications=20, sla_target=sla_target),
         assumptions=assumptions,
         pending_questions=pending,
     )
