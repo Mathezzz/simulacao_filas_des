@@ -198,7 +198,7 @@ def main() -> None:
         status_label = (
             "🟢 Agente IA: Conectado (API)" if server_online else "🟢 Agente IA: Ativo (Integrado)"
         )
-        ui.badges(badge_list=[(status_label, "secondary")], class_name="mb-2")
+        ui.badges([(status_label, "secondary")], key="agent_status_badge")
         use_sample = st.selectbox(
             "Dataset de Exemplo",
             ["Nenhum (enviar arquivo)", "atendimento_simples.csv", "processo_duas_etapas.xlsx"],
@@ -359,29 +359,29 @@ def main() -> None:
         k1, k2, k3, k4 = st.columns(4)
         with k1:
             ui.metric_card(
-                title=f"Espera Média ({unit})",
-                content=f"{base_sum['avg_wait']['mean']:.2f}",
+                label=f"Espera Média ({unit})",
+                value=f"{base_sum['avg_wait']['mean']:.2f}",
                 description="Caso Base",
                 key="kpi_wait",
             )
         with k2:
             ui.metric_card(
-                title=f"Espera P95 ({unit})",
-                content=f"{base_sum['p95_wait']['mean']:.2f}",
+                label=f"Espera P95 ({unit})",
+                value=f"{base_sum['p95_wait']['mean']:.2f}",
                 description="95% dos clientes",
                 key="kpi_p95",
             )
         with k3:
             ui.metric_card(
-                title="Fila Média",
-                content=f"{base_sum['avg_queue_length']['mean']:.2f}",
+                label="Fila Média",
+                value=f"{base_sum['avg_queue_length']['mean']:.2f}",
                 description="Entidades aguardando",
                 key="kpi_q",
             )
         with k4:
             ui.metric_card(
-                title="Utilização Servidores",
-                content=f"{base_sum['utilization']['mean'] * 100:.1f}%",
+                label="Utilização Servidores",
+                value=f"{base_sum['utilization']['mean'] * 100:.1f}%",
                 description="Taxa de ocupação",
                 key="kpi_util",
             )
