@@ -11,6 +11,7 @@ Assistente inteligente para **modelar, validar e simular sistemas de filas** (at
 
 ## Sumário
 
+- [Demo ao Vivo & Screenshots](#demo-ao-vivo--screenshots)
 - [O que o projeto faz](#o-que-o-projeto-faz)
 - [Arquitetura e Fluxo](#arquitetura-e-fluxo)
 - [Principais Funcionalidades](#principais-funcionalidades)
@@ -20,6 +21,16 @@ Assistente inteligente para **modelar, validar e simular sistemas de filas** (at
 - [Estrutura do Projeto](#estrutura-do-projeto)
 - [Observabilidade e Logs](#observabilidade-e-logs)
 - [Testes e Evals](#testes-e-evals)
+
+---
+
+## Demo ao Vivo & Screenshots
+
+- **Aplicação publicada (Cloud Run)**: https://agente-sim-fila.automaclube.com
+
+![Resultados e KPIs da Simulação](docs/assets/demo_kpis_resultados.png)
+
+![Gráficos Comparativos e Análise Executiva](docs/assets/demo_graficos_analise.png)
 
 ---
 
